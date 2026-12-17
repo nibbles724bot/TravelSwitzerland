@@ -47,32 +47,28 @@
   const PASS = { free: ["free", "通票全含"], cut: ["cut", "通票有折扣"], pay: ["pay", "需另付訂位"] };
 
   /* ---------- 總覽 ---------- */
-  // 在兩點之間加入固定的起伏，讓稜線像山而不是折線圖；同一份資料每次畫出來都一樣
-  const ridge = (() => {
-    const pts = [...profile, [15, 432]], out = [];
-    const noise = (i) => { const x = Math.sin(i * 127.1 + 11.7) * 43758.5453; return (x - Math.floor(x)) * 2 - 1; };
-    pts.forEach(([d, a], i) => {
-      out.push([d, a]);
-      const next = pts[i + 1];
-      if (!next) return;
-      const rise = Math.abs(next[1] - a), n = rise > 250 ? 7 : 2;
-      for (let k = 1; k < n; k++) out.push([d + (next[0] - d) * (k / n), a + (next[1] - a) * (k / n) + noise(i * 10 + k) * rise * .07]);
-    });
-    return out;
-  })();
+  // 兩點之間用餘弦曲線相連，山頭會是圓的
+  const ridge = [...profile, [15, 432]].flatMap(([d, a], i, all) => {
+    const next = all[i + 1];
+    if (!next) return [[d, a]];
+    return Array.from({ length: 14 }, (_, k) => [d + (next[0] - d) * (k / 14), a + (next[1] - a) * (1 - Math.cos(Math.PI * k / 14)) / 2]);
+  });
 
   // 以實際像素繪製，文字才不會被拉伸。pad 讓第一天與最後一天也能滑到畫面中央
   function profileSVG(width, height, step, pad) {
-    const floor = height - 32;
-    const X = (d) => pad + (d - 1) * step, Y = (a) => floor - 26 - ((a - 400) / 3054) * (floor - 84);
+    const floor = height - 40;
+    const X = (d) => pad + (d - 1) * step, Y = (a) => floor - 22 - ((a - 400) / 3054) * (floor - 78);
     const line = `M0 ${Y(432)}` + ridge.map(([d, a]) => `L${X(d).toFixed(1)} ${Y(a).toFixed(1)}`).join("") + `L${width} ${Y(432)}L${width} ${height}L0 ${height}Z`;
+    const snow = Y(2780), drips = Math.ceil(width / 14);
+    const face = ([d, a]) => `<g class="face" transform="translate(${X(d)} ${Y(a) + 66})"><circle cx="-6" r="1.7"/><circle cx="6" r="1.7"/><path d="M-3 3q3 3.500 6 0"/><circle class="blush" cx="-10.500" cy="4" r="2.600"/><circle class="blush" cx="10.500" cy="4" r="2.600"/></g>`.replace(/(\d)\.(\d)00/g, "$1.$2");
     return `<svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" aria-hidden="true">
       <defs><clipPath id="ridge"><path d="${line}"/></clipPath></defs>
       <path class="ridge" d="${line}"/>
-      <rect class="snowcap" clip-path="url(#ridge)" width="${width}" height="${Y(2700)}"/>
-      <rect class="band" width="${step}" y="${floor}" height="32"/>
-      ${profile.filter((p) => p[2] && (step > 130 || p[2] !== "上阿爾卑斯山口")).map(([d, a, n]) => `<text class="peak" x="${X(d)}" y="${Y(a) - 24}">${n}<tspan x="${X(d)}" dy="15">${a.toLocaleString()} m</tspan></text>`).join("")}
-      ${days.map((_, i) => `<text class="day" x="${X(i + 1.5)}" y="${height - 11}">${i + 1}</text>`).join("")}
+      <path class="snowcap" clip-path="url(#ridge)" d="M0 0H${width}V${snow}${"q-3.5 9-7 0t-7 0".repeat(drips)}Z"/>
+      ${profile.filter((p) => p[2] && p[0] % 1 === .5).map(face).join("")}
+      <rect class="band" width="${step - 12}" y="${height - 36}" height="30" rx="15"/>
+      ${profile.filter((p) => p[2] && (step > 130 || p[2] !== "上阿爾卑斯山口")).map(([d, a, n]) => `<text class="peak" x="${X(d)}" y="${Y(a) - 25}">${n}<tspan x="${X(d)}" dy="16">${a.toLocaleString()} m</tspan></text>`).join("")}
+      ${days.map((_, i) => `<text class="day" x="${X(i + 1.5)}" y="${height - 15}">${i + 1}</text>`).join("")}
     </svg>`;
   }
 
@@ -85,13 +81,13 @@
   function renderHome() {
     let shown = current || today() || 4; // 還沒選過就停在全程最高點
     view.innerHTML = `
-      <header class="summit">
+      <div class="first"><header class="summit">
         <div class="summit-head"><h1>${TRIP.title}</h1><p>${longDate(1)}到 ${md(14)}，蘇黎世進出</p></div>
         <div class="profile" role="slider" tabindex="0" aria-label="全程海拔剖面，選擇天數" aria-valuemin="1" aria-valuemax="14"></div>
         <div class="scrub"></div>
       </header>
       <div class="datebar"><label for="start">抵達日</label><input id="start" type="date" value="${start}">
-        <span class="quiet">改日期後，全站日期會一起更新。</span></div>
+        <span class="quiet">全站日期會跟著改</span></div></div>
       <div class="page home-cols">
         <section class="section"><h2>住宿五個點，共 13 晚</h2><ul class="bases">
           ${bases.map((b) => `<li><a href="#/plan/${b.from}"><span><b>${b.name}</b> <span class="quiet">${b.local}</span></span><span class="quiet num">${md(b.from)} 入住</span><span class="num">${b.nights} 晚</span></a></li>`).join("")}
@@ -101,21 +97,32 @@
         </ul></section>
       </div>`;
     const el = $(".profile");
-    let step = 0, scrolling = false;
+    let step = 0, scrolling = false, labels = [];
+    // 只顯示完整落在畫面內的山名與天數，避免被螢幕邊緣切掉
+    const showLabels = () => {
+      const l = el.scrollLeft + 6, r = el.scrollLeft + el.clientWidth - 6;
+      for (const [t, a, b] of labels) t.classList.toggle("off", a < l || b > r);
+    };
     const draw = () => {
       const w = el.clientWidth;
       scrolling = w < 1000;
       step = scrolling ? 96 : w / 14;
       const pad = scrolling ? (w - step) / 2 : 0;
-      el.innerHTML = profileSVG(step * 14 + pad * 2, Math.min(380, Math.max(240, innerHeight * .38)), step, pad);
+      $(".scrub").innerHTML ||= signpost(shown);
+      // 手機上讓第一個畫面剛好填滿到底部分頁列，下一段標題才不會被切到
+      const used = ["summit-head", "scrub", "datebar"].reduce((h, c) => h + $("." + c).offsetHeight, 0);
+      const room = innerWidth < 900 ? innerHeight - $(".tabs").offsetHeight - used : innerHeight * .4;
+      el.innerHTML = profileSVG(step * 14 + pad * 2, Math.round(Math.min(500, Math.max(220, room))), step, pad);
+      labels = [...el.querySelectorAll("text")].map((t) => { const b = t.getBBox(); return [t, b.x, b.x + b.width]; });
       el._pad = pad;
       pick(shown);
       el.scrollLeft = (shown - 1) * step;
+      showLabels();
     };
     const pick = (n) => {
       const changed = n !== shown || !$(".scrub").innerHTML;
       if (n !== shown) shown = current = n;
-      $(".band", el).setAttribute("x", el._pad + step * (n - 1));
+      $(".band", el).setAttribute("x", el._pad + step * (n - 1) + 6);
       el.querySelectorAll(".day").forEach((x, i) => x.classList.toggle("on", i === n - 1));
       el.setAttribute("aria-valuenow", n);
       el.setAttribute("aria-valuetext", `第 ${n} 天，${days[n - 1].title}，最高 ${days[n - 1].high[0]} 公尺`);
@@ -127,7 +134,7 @@
       else pick(n);
     };
     draw();
-    el.onscroll = () => { if (scrolling) pick(clamp(Math.round(el.scrollLeft / step) + 1)); };
+    el.onscroll = () => { showLabels(); if (scrolling) pick(clamp(Math.round(el.scrollLeft / step) + 1)); };
     el.onclick = (e) => moveTo(clamp(Math.ceil((e.clientX - el.getBoundingClientRect().left + el.scrollLeft - el._pad) / step)));
     el.onpointermove = (e) => { if (!scrolling && e.pointerType === "mouse") el.onclick(e); };
     el.onkeydown = (e) => {
@@ -136,6 +143,7 @@
       if (e.key === "Enter") location.hash = `#/plan/${shown}`;
     };
     redraw = draw;
+    document.fonts?.ready.then(() => { if (el.isConnected) draw(); }); // 字型載入後文字寬度會變
     $("#start").onchange = (e) => {
       if (!validDate(e.target.value)) return;
       start = e.target.value; store.set("start", start);
@@ -252,7 +260,7 @@
     const pick = n ? [n] : days.map((_, i) => i + 1);
     for (const d of pick) {
       L.polyline(routes[d], { color: "#fff", weight: 7, opacity: .9, interactive: false }).addTo(layer);
-      L.polyline(routes[d], { color: "#c8202f", weight: 3.5, interactive: false }).addTo(layer);
+      L.polyline(routes[d], { color: "#e0688c", weight: 3.5, interactive: false }).addTo(layer);
     }
     const pin = (html, cls, size) => L.divIcon({ html, className: "pin " + cls, iconSize: size, iconAnchor: [size[0] / 2, size[1] / 2] });
     if (n) {
