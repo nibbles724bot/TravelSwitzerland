@@ -1,11 +1,53 @@
 (() => {
   "use strict";
-  const { days, bases, profile, routes, bookings, packing, weather, sources } = TRIP;
+  const ZH = TRIP, { routes } = ZH;
+  let days, bases, profile, bookings, packing, weather, sources, places;
   const $ = (s, r = document) => r.querySelector(s);
   const view = $("#view"), mapview = $("#mapview"), sheet = $("#sheet");
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
   const calm = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
   const WEEK = "日一二三四五六";
+
+  /* ---------- 語言 ---------- */
+  // 把 en.js 的英文疊到 data.js 的結構上
+  function english() {
+    const E = TRIP_EN;
+    let peak = 0;
+    return {
+      ...ZH, title: E.title, ticketTotal: E.ticketTotal, weather: E.weather, packing: E.packing,
+      bases: ZH.bases.map((b, i) => ({ ...b, name: E.bases[i] })),
+      profile: ZH.profile.map((p) => p[2] ? [p[0], p[1], E.peaks[peak++]] : p),
+      sources: ZH.sources.map(([, u], i) => [E.sources[i], u]),
+      bookings: ZH.bookings.map((b, i) => { const [when, name, price, note] = E.bookings[i]; return { ...b, when, name, price, note }; }),
+      days: ZH.days.map((d, i) => {
+        const e = E.days[i], base = ZH.bases.findIndex((b) => b.name === d.base);
+        return {
+          ...d, title: e.title, lead: e.lead, food: e.food, rain: e.rain, high: [d.high[0], e.high], base: E.bases[base] ?? null,
+          items: d.items.map((x, j) => {
+            const [a, b, c, f] = e.items[j];
+            return x.type === "place" ? { ...x, name: a, stay: b, text: c, tip: f } : { ...x, from: a, to: b, time: c, note: f };
+          }),
+        };
+      }),
+    };
+  }
+  let lang = "zh", trip = ZH;
+  const say = (zh, en) => lang === "en" ? en : zh;
+  const nights = (n) => say(`${n} 晚`, `${n} nights`);
+  const dayNo = (n) => say(`第 ${n} 天`, `Day ${n}`);
+  const langButton = (cls = "") => `<button class="lang ${cls}" data-lang="${say("en", "zh")}" lang="${say("en", "zh-Hant")}" aria-label="${say("Switch to English", "切換成中文")}">${say("EN", "中文")}</button>`;
+  function useLang(next) {
+    lang = next === "en" ? "en" : "zh";
+    trip = lang === "en" ? english() : ZH;
+    ({ days, bases, profile, bookings, packing, weather, sources } = trip);
+    places = new Map(days.flatMap((d, i) => d.items.filter((x) => x.type === "place").map((x) => [x.id, { ...x, day: i + 1 }])));
+    document.documentElement.lang = say("zh-Hant", "en");
+    $(".tabs").setAttribute("aria-label", say("主要分頁", "Main sections"));
+    mapview.setAttribute("aria-label", say("路線地圖", "Route map"));
+    $("#mapchips").setAttribute("aria-label", say("篩選天數", "Filter by day"));
+    document.querySelectorAll(".tabs a").forEach((a) => { $("span", a).textContent = tabName(a.dataset.tab); });
+    document.querySelectorAll(".lang-slot").forEach((x) => { x.innerHTML = langButton(); });
+  }
 
   /* ---------- 儲存（無痕模式可能無法寫入，忽略即可） ---------- */
   const store = {
@@ -19,8 +61,10 @@
   let current = 0; // 使用者選過的天數，0 代表還沒選
 
   const dateOf = (n) => { const d = new Date(start + "T12:00"); d.setDate(d.getDate() + n - 1); return d; };
-  const md = (n) => { const d = dateOf(n); return `${d.getMonth() + 1}/${d.getDate()}`; };
-  const longDate = (n) => { const d = dateOf(n); return `${d.getMonth() + 1} 月 ${d.getDate()} 日 星期${WEEK[d.getDay()]}`; };
+  const MON = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" "), DAY = "Sun Mon Tue Wed Thu Fri Sat".split(" ");
+  // 英文用「4 Sep」，避免 9/4 被讀成 4 月 9 日
+  const md = (n) => { const d = dateOf(n); if (lang === "en") return `${d.getDate()} ${MON[d.getMonth()]}`; return `${d.getMonth() + 1}/${d.getDate()}`; };
+  const longDate = (n) => { const d = dateOf(n); if (lang === "en") return `${DAY[d.getDay()]} ${md(n)}`; return `${d.getMonth() + 1} 月 ${d.getDate()} 日 星期${WEEK[d.getDay()]}`; };
   const today = () => {
     const now = new Date(); now.setHours(12, 0, 0, 0);
     const n = Math.round((now - dateOf(1)) / 864e5) + 1;
@@ -43,12 +87,12 @@
     walk: '<path d="M13 4.500h.01M9 21l3-7-2-3 1-4 3 3 3 1M12 14l3 3v4"/>',
   };
   for (const k in ICON) ICON[k] = ICON[k].replace(/\.500/g, ".5");
-  const MODE = { train: "火車", boat: "遊船", cable: "纜車", bus: "公車", walk: "步行" };
-  const PASS = { free: ["free", "通票全含"], cut: ["cut", "通票有折扣"], pay: ["pay", "需另付訂位"] };
+  const MODE = { train: ["火車", "Train"], boat: ["遊船", "Boat"], cable: ["纜車", "Cable car"], bus: ["公車", "Bus"], walk: ["步行", "Walk"] };
+  const PASS = { free: ["通票全含", "Pass covers it"], cut: ["通票有折扣", "Pass discount"], pay: ["需另付訂位", "Reservation fee"] };
 
   /* ---------- 總覽 ---------- */
   // 兩點之間用餘弦曲線相連，山頭會是圓的
-  const ridge = [...profile, [15, 432]].flatMap(([d, a], i, all) => {
+  const ridge = [...ZH.profile, [15, 432]].flatMap(([d, a], i, all) => {
     const next = all[i + 1];
     if (!next) return [[d, a]];
     return Array.from({ length: 14 }, (_, k) => [d + (next[0] - d) * (k / 14), a + (next[1] - a) * (1 - Math.cos(Math.PI * k / 14)) / 2]);
@@ -67,7 +111,7 @@
       <path class="snowcap" clip-path="url(#ridge)" d="M0 0H${width}V${snow}${"q-3.5 9-7 0t-7 0".repeat(drips)}Z"/>
       ${profile.filter((p) => p[2] && p[0] % 1 === .5).map(face).join("")}
       <rect class="band" width="${step - 12}" y="${height - 36}" height="30" rx="15"/>
-      ${profile.filter((p) => p[2] && (step > 130 || p[2] !== "上阿爾卑斯山口")).map(([d, a, n]) => `<text class="peak" x="${X(d)}" y="${Y(a) - 25}">${n}<tspan x="${X(d)}" dy="16">${a.toLocaleString()} m</tspan></text>`).join("")}
+      ${profile.filter((p) => p[2] && (step > 130 || p[1] !== 2033)).map(([d, a, n]) => `<text class="peak" x="${X(d)}" y="${Y(a) - 25}">${n}<tspan x="${X(d)}" dy="16">${a.toLocaleString()} m</tspan></text>`).join("")}
       ${days.map((_, i) => `<text class="day" x="${X(i + 1.5)}" y="${height - 15}">${i + 1}</text>`).join("")}
     </svg>`;
   }
@@ -82,18 +126,18 @@
     let shown = current || today() || 4; // 還沒選過就停在全程最高點
     view.innerHTML = `
       <div class="first"><header class="summit">
-        <div class="summit-head"><h1>${TRIP.title}</h1><p>${longDate(1)}到 ${md(14)}，蘇黎世進出</p></div>
-        <div class="profile" role="slider" tabindex="0" aria-label="全程海拔剖面，選擇天數" aria-valuemin="1" aria-valuemax="14"></div>
+        <div class="summit-head"><div class="titlebar"><h1>${trip.title}</h1>${langButton("inline")}</div><p>${say(`${longDate(1)}到 ${md(14)}，蘇黎世進出`, `${longDate(1)} to ${longDate(14)}, from Zurich`)}</p></div>
+        <div class="profile" role="slider" tabindex="0" aria-label="${say("全程海拔剖面，選擇天數", "Trip elevation profile, choose a day")}" aria-valuemin="1" aria-valuemax="14"></div>
         <div class="scrub"></div>
       </header>
-      <div class="datebar"><label for="start">抵達日</label><input id="start" type="date" value="${start}">
-        <span class="quiet">全站日期會跟著改</span></div></div>
+      <div class="datebar"><label for="start">${say("抵達日", "Arrival")}</label><input id="start" type="date" value="${start}">
+        <span class="quiet">${say("全站日期會跟著改", "Updates every date")}</span></div></div>
       <div class="page home-cols">
-        <section class="section"><h2>住宿五個點，共 13 晚</h2><ul class="bases">
-          ${bases.map((b) => `<li><a href="#/plan/${b.from}"><span><b>${b.name}</b> <span class="quiet">${b.local}</span></span><span class="quiet num">${md(b.from)} 入住</span><span class="num">${b.nights} 晚</span></a></li>`).join("")}
-        </ul><p class="quiet" style="margin-top:14px">格林德瓦和策馬特各留了彈性。哪天放晴，就把高山行程換到那天。</p></section>
-        <section class="section daylist"><h2>每天去哪裡</h2><ul>
-          ${days.map((d, i) => `<li><a href="#/plan/${i + 1}">${img(d.hero, "", 250)}<span><span class="quiet">第 ${i + 1} 天，${md(i + 1)}</span><b>${esc(d.title)}</b></span></a></li>`).join("")}
+        <section class="section"><h2>${say("住宿五個點，共 13 晚", "Five bases, 13 nights")}</h2><ul class="bases">
+          ${bases.map((b) => `<li><a href="#/plan/${b.from}"><span><b>${b.name}</b> ${b.local === b.name ? "" : `<span class="quiet">${b.local}</span>`}</span><span class="quiet num">${say(`${md(b.from)} 入住`, `from ${md(b.from)}`)}</span><span class="num">${nights(b.nights)}</span></a></li>`).join("")}
+        </ul><p class="quiet" style="margin-top:14px">${say("格林德瓦和策馬特各留了彈性。哪天放晴，就把高山行程換到那天。", "Grindelwald and Zermatt have room to spare. Save the high peaks for whichever day is clear.")}</p></section>
+        <section class="section daylist"><h2>${say("每天去哪裡", "Day by day")}</h2><ul>
+          ${days.map((d, i) => `<li><a href="#/plan/${i + 1}">${img(d.hero, "", 250)}<span><span class="quiet">${dayNo(i + 1)}${say("，", ", ")}${md(i + 1)}</span><b>${esc(d.title)}</b></span></a></li>`).join("")}
         </ul></section>
       </div>`;
     const el = $(".profile");
@@ -104,6 +148,7 @@
       for (const [t, a, b] of labels) t.classList.toggle("off", a < l || b > r);
     };
     const draw = () => {
+      el.classList.remove("live"); // 重畫時不播淡出
       const w = el.clientWidth;
       scrolling = w < 1000;
       step = scrolling ? 96 : w / 14;
@@ -125,7 +170,7 @@
       $(".band", el).setAttribute("x", el._pad + step * (n - 1) + 6);
       el.querySelectorAll(".day").forEach((x, i) => x.classList.toggle("on", i === n - 1));
       el.setAttribute("aria-valuenow", n);
-      el.setAttribute("aria-valuetext", `第 ${n} 天，${days[n - 1].title}，最高 ${days[n - 1].high[0]} 公尺`);
+      el.setAttribute("aria-valuetext", say(`第 ${n} 天，${days[n - 1].title}，最高 ${days[n - 1].high[0]} 公尺`, `Day ${n}, ${days[n - 1].title}, highest point ${days[n - 1].high[0]} metres`));
       if (changed) $(".scrub").innerHTML = signpost(n);
     };
     const clamp = (n) => Math.min(14, Math.max(1, n));
@@ -134,7 +179,7 @@
       else pick(n);
     };
     draw();
-    el.onscroll = () => { showLabels(); if (scrolling) pick(clamp(Math.round(el.scrollLeft / step) + 1)); };
+    el.onscroll = () => { if (!el.isConnected) return; el.classList.add("live"); showLabels(); if (scrolling) pick(clamp(Math.round(el.scrollLeft / step) + 1)); };
     el.onclick = (e) => moveTo(clamp(Math.ceil((e.clientX - el.getBoundingClientRect().left + el.scrollLeft - el._pad) / step)));
     el.onpointermove = (e) => { if (!scrolling && e.pointerType === "mouse") el.onclick(e); };
     el.onkeydown = (e) => {
@@ -160,20 +205,20 @@
     const d = days[n - 1], t = today();
     const oldStrip = $(".planhead .strip")?.scrollLeft;
     const item = (x) => x.type === "place"
-      ? `<li><button class="stop" data-place="${x.id}"><span><span class="num">${x.at}</span><b>${esc(x.name)}</b><span class="quiet">${esc(x.local)}，${esc(x.stay)}</span></span>${img(x.photo, "", 250)}</button></li>`
-      : `<li class="move"><div class="leg"><svg viewBox="0 0 24 24" aria-hidden="true">${ICON[x.mode]}</svg><b>${MODE[x.mode]}，${esc(x.time)}</b> ${x.pass ? `<span class="tag ${PASS[x.pass][0]}">${PASS[x.pass][1]}</span>` : ""}<br>${esc(x.from)}到${esc(x.to)}<br><span class="quiet">${esc(x.note)}</span></div></li>`;
+      ? `<li><button class="stop" data-place="${x.id}"><span><span class="num">${x.at}</span><b>${esc(x.name)}</b><span class="quiet">${x.local === x.name ? "" : esc(x.local) + say("，", ", ")}${esc(x.stay)}</span></span>${img(x.photo, "", 250)}</button></li>`
+      : `<li class="move"><div class="leg"><svg viewBox="0 0 24 24" aria-hidden="true">${ICON[x.mode]}</svg><b>${say(...MODE[x.mode])}${say("，", ", ")}${esc(x.time)}</b> ${x.pass ? `<span class="tag ${x.pass}">${say(...PASS[x.pass])}</span>` : ""}<br>${esc(x.from)}${say("到", " to ")}${esc(x.to)}<br><span class="quiet">${esc(x.note)}</span></div></li>`;
     view.innerHTML = `
-      <div class="planhead"><nav class="strip" aria-label="選擇天數">
-        ${chips(n, (i, on) => `<a class="chip${i === t ? " today" : ""}" href="#/plan/${i}" aria-label="第 ${i} 天${i === t ? "，今天" : ""}"${on ? ' aria-current="page"' : ""}>${i}<small>${md(i)}</small></a>`)}
-      </nav></div>
+      <div class="planhead"><nav class="strip" aria-label="${say("選擇天數", "Choose a day")}">
+        ${chips(n, (i, on) => `<a class="chip${i === t ? " today" : ""}" href="#/plan/${i}" aria-label="${dayNo(i)}${i === t ? say("，今天", ", today") : ""}"${on ? ' aria-current="page"' : ""}>${i}<small>${md(i)}</small></a>`)}
+      </nav>${langButton("inline")}</div>
       <article class="dayview fade">
         <div class="dayside">${img(d.hero, "dayhero", 960, "", false)}
-          <header class="dayintro"><p class="quiet">第 ${n} 天，${longDate(n)}</p><h1>${esc(d.title)}</h1><p>${esc(d.lead)}</p>
+          <header class="dayintro"><p class="quiet">${dayNo(n)}${say("，", ", ")}${longDate(n)}</p><h1>${esc(d.title)}</h1><p>${esc(d.lead)}</p>
           <p class="plaque"><span>${esc(d.high[1])}</span><span class="num">${d.high[0].toLocaleString()} m</span></p>
-          <p class="quiet" style="margin-top:12px">${d.base ? `今晚住${d.base}` : "今天搭機離開"}</p></header></div>
+          <p class="quiet" style="margin-top:12px">${d.base ? say(`今晚住${d.base}`, `Tonight: ${d.base}`) : say("今天搭機離開", "You fly home today")}</p></header></div>
         <div><ol class="stops">${d.items.map(item).join("")}</ol>
-          <dl class="notes"><div><dt>今天吃什麼</dt><dd>${esc(d.food)}</dd></div><div><dt>天氣不好的話</dt><dd>${esc(d.rain)}</dd></div></dl>
-          <div class="pager">${n > 1 ? `<a class="btn alt" href="#/plan/${n - 1}">前一天</a>` : ""}${n < 14 ? `<a class="btn" href="#/plan/${n + 1}">後一天</a>` : ""}</div></div>
+          <dl class="notes"><div><dt>${say("今天吃什麼", "What to eat")}</dt><dd>${esc(d.food)}</dd></div><div><dt>${say("天氣不好的話", "If the weather is bad")}</dt><dd>${esc(d.rain)}</dd></div></dl>
+          <div class="pager">${n > 1 ? `<a class="btn alt" href="#/plan/${n - 1}">${say("前一天", "Previous day")}</a>` : ""}${n < 14 ? `<a class="btn" href="#/plan/${n + 1}">${say("後一天", "Next day")}</a>` : ""}</div></div>
       </article>`;
     const strip = $(".planhead .strip"), on = $("[aria-current]", strip);
     if (oldStrip != null) strip.scrollLeft = oldStrip;
@@ -194,18 +239,17 @@
   }, { passive: true });
 
   /* ---------- 地點面板 ---------- */
-  const places = new Map(days.flatMap((d, i) => d.items.filter((x) => x.type === "place").map((x) => [x.id, { ...x, day: i + 1 }])));
   function openSheet(id) {
     const p = places.get(id), c = PHOTOS[p.photo];
     if (!p || sheet.open) return;
     $(".sheet-body").innerHTML = `<div class="grab"></div>
-      <button class="sheet-close" aria-label="關閉"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4 4 12 12M16 4 4 16"/></svg></button>
+      <button class="sheet-close" aria-label="${say("關閉", "Close")}"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4 4 12 12M16 4 4 16"/></svg></button>
       ${img(p.photo, "sheet-photo", 960, p.name, false)}
-      <div class="sheet-text"><h2 id="sheet-title">${esc(p.name)}</h2><span class="quiet">${esc(p.local)}</span>
-        <dl class="facts"><div><dt>海拔</dt><dd class="num">${p.alt.toLocaleString()} m</dd></div><div><dt>停留</dt><dd>${esc(p.stay)}</dd></div><div><dt>安排在</dt><dd>第 ${p.day} 天 ${p.at}</dd></div></dl>
+      <div class="sheet-text"><h2 id="sheet-title">${esc(p.name)}</h2>${p.local === p.name ? "" : `<span class="quiet">${esc(p.local)}</span>`}
+        <dl class="facts"><div><dt>${say("海拔", "Elevation")}</dt><dd class="num">${p.alt.toLocaleString()} m</dd></div><div><dt>${say("停留", "Time here")}</dt><dd>${esc(p.stay)}</dd></div><div><dt>${say("安排在", "Planned for")}</dt><dd>${dayNo(p.day)}${say(" ", ", ")}${p.at}</dd></div></dl>
         <p>${esc(p.text)}</p><p class="tip">${esc(p.tip)}</p>
-        <a class="btn" target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(p.local + ", " + (p.id === "tirano" ? "Italy" : "Switzerland"))}">在 Google 地圖開啟</a>
-        <p class="credit">照片：<a target="_blank" rel="noopener" href="${esc(c.page)}">${esc(c.by)}</a>，${esc(c.lic)}</p></div>`;
+        <a class="btn" target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(p.local + ", " + (p.id === "tirano" ? "Italy" : "Switzerland"))}">${say("在 Google 地圖開啟", "Open in Google Maps")}</a>
+        <p class="credit">${say("照片：", "Photo: ")}<a target="_blank" rel="noopener" href="${esc(c.page)}">${esc(c.by)}</a>${say("，", ", ")}${esc(c.lic)}</p></div>`;
     sheet.style.transform = "";
     sheet.showModal();
     $(".sheet-body").scrollTop = 0;
@@ -238,14 +282,14 @@
   });
   async function showMap() {
     const msg = $("#mapmsg");
-    $("#mapchips").innerHTML = `<button class="chip all" data-day="0">全程</button>` + chips(0, (i) => `<button class="chip" data-day="${i}" aria-label="第 ${i} 天">${i}<small>${md(i)}</small></button>`);
-    try { if (!window.L) { msg.hidden = false; msg.textContent = "地圖載入中"; await loadLeaflet(); } msg.hidden = true; }
-    catch { msg.hidden = false; msg.textContent = "地圖需要網路。連上網路後，再點一次「地圖」。"; return; }
+    $("#mapchips").innerHTML = `<button class="chip all" data-day="0">${say("全程", "All")}</button>` + chips(0, (i) => `<button class="chip" data-day="${i}" aria-label="${dayNo(i)}">${i}<small>${md(i)}</small></button>`);
+    try { if (!window.L) { msg.hidden = false; msg.textContent = say("地圖載入中", "Loading the map"); await loadLeaflet(); } msg.hidden = true; }
+    catch { msg.hidden = false; msg.textContent = say("地圖需要網路。連上網路後，再點一次「地圖」。", "The map needs an internet connection. Once you're online, tap Map again."); return; }
     if (mapview.hidden) return;
     if (!map) {
       map = L.map("map", { zoomControl: false, minZoom: 7, maxZoom: 17 });
-      L.control.zoom({ position: "bottomright", zoomInTitle: "放大", zoomOutTitle: "縮小" }).addTo(map);
-      L.tileLayer("https://wmts.geo.admin.ch/1.0.0/ch.swisstopo.pixelkarte-grau/default/current/3857/{z}/{x}/{y}.jpeg", { maxZoom: 17, opacity: .65, attribution: '底圖 © <a href="https://www.swisstopo.admin.ch/">swisstopo</a>，連線為示意' }).addTo(map);
+      L.control.zoom({ position: "bottomright", zoomInTitle: say("放大", "Zoom in"), zoomOutTitle: say("縮小", "Zoom out") }).addTo(map);
+      L.tileLayer("https://wmts.geo.admin.ch/1.0.0/ch.swisstopo.pixelkarte-grau/default/current/3857/{z}/{x}/{y}.jpeg", { maxZoom: 17, opacity: .65, attribution: say("底圖", "Map") + ' © <a href="https://www.swisstopo.admin.ch/">swisstopo</a>' + say("，連線為示意", ", route lines are approximate") }).addTo(map);
       layer = L.featureGroup().addTo(map);
     }
     map.invalidateSize();
@@ -267,7 +311,7 @@
       days[n - 1].items.filter((x) => x.type === "place").forEach((p, i) =>
         L.marker([p.lat, p.lng], { icon: pin(i + 1, "", [34, 34]), title: p.name, alt: p.name }).on("click", () => openSheet(p.id)).addTo(layer));
     } else {
-      bases.forEach((b) => L.marker([b.lat, b.lng], { icon: pin(`${b.name} ${b.nights} 晚`, "base", [84, 28]), title: b.name, alt: b.name }).on("click", () => drawMap(b.from)).addTo(layer));
+      bases.forEach((b) => L.marker([b.lat, b.lng], { icon: pin(`${b.name} ${nights(b.nights)}`, "base", [84, 28]), title: b.name, alt: b.name }).on("click", () => drawMap(b.from)).addTo(layer));
     }
     map.fitBounds(layer.getBounds(), { padding: [44, 44], maxZoom: 15, animate: false });
   }
@@ -283,35 +327,36 @@
   });
   function renderBook() {
     const groups = [...new Set(bookings.map((b) => b.when))];
-    view.innerHTML = `<div class="page"><h1 class="screen-title">訂票</h1><p>依該動手的時間排好，訂完就打勾。</p>
-      <div class="total"><span>每人交通與登山票券</span><span class="num">${TRIP.ticketTotal}</span><span>含 15 天通票，不含機票、住宿、餐食與選配項目。</span></div>
+    view.innerHTML = `<div class="page"><div class="titlebar"><h1 class="screen-title">${say("訂票", "Bookings")}</h1>${langButton("inline")}</div><p>${say("依該動手的時間排好，訂完就打勾。", "In the order you need to act. Tick each one off when it's booked.")}</p>
+      <div class="total"><span>${say("每人交通與登山票券", "Transport and mountain tickets per person")}</span><span class="num">${trip.ticketTotal}</span><span>${say("含 15 天通票，不含機票、住宿、餐食與選配項目。", "Includes the 15-day pass. Flights, hotels, food and optional items are extra.")}</span></div>
       <div class="two">${groups.map((g) => `<section class="section"><h2>${g}</h2><ul class="checks">${bookings.filter((b) => b.when === g).map((b) => `<li>
-        ${box("book:" + b.id, `<span class="booking"><b>${esc(b.name)}</b><span class="num">${b.id === "hotel" ? "" : esc(b.price)}</span>${b.id === "hotel" ? `<span class="full">${esc(b.price)}</span>` : ""}<span class="full quiet">${b.kind === "估" ? "估算。" : ""}${esc(b.note)}</span></span>`)}
-        ${b.url || b.day ? `<div class="booklinks">${b.url ? `<a href="${esc(b.url)}" target="_blank" rel="noopener">官方網站</a>` : ""}${b.day ? `<a href="#/plan/${b.day}">看第 ${b.day} 天</a>` : ""}</div>` : ""}</li>`).join("")}</ul></section>`).join("")}</div>
-      <p class="quiet section">票價於 2026 年 12 月查詢，部分為 2026 年價格或估算，付款前以官方網站為準。</p></div>`;
+        ${box("book:" + b.id, `<span class="booking"><b>${esc(b.name)}</b><span class="num">${b.id === "hotel" ? "" : esc(b.price)}</span>${b.id === "hotel" ? `<span class="full">${esc(b.price)}</span>` : ""}<span class="full quiet">${b.kind === "估" ? say("估算。", "Estimate. ") : ""}${esc(b.note)}</span></span>`)}
+        ${b.url || b.day ? `<div class="booklinks">${b.url ? `<a href="${esc(b.url)}" target="_blank" rel="noopener">${say("官方網站", "Official site")}</a>` : ""}${b.day ? `<a href="#/plan/${b.day}">${say(`看第 ${b.day} 天`, `See day ${b.day}`)}</a>` : ""}</div>` : ""}</li>`).join("")}</ul></section>`).join("")}</div>
+      <p class="quiet section">${say("票價於 2026 年 12 月查詢，部分為 2026 年價格或估算，付款前以官方網站為準。", "Prices were checked in December 2026. Some are 2026 fares or estimates, so confirm on the official site before you pay.")}</p></div>`;
   }
   function renderPrep() {
-    view.innerHTML = `<div class="page"><h1 class="screen-title">準備</h1><div class="two">
-      <section class="section"><h2>九月的天氣</h2><table class="wx"><tbody>${weather.map((w) => `<tr><th scope="row">${w[0]}<br><span class="quiet">${w[2]}</span></th><td class="num">${w[1]}</td></tr>`).join("")}</tbody></table>
-        <p class="quiet" style="margin-top:12px">氣溫為約略範圍。九月中日出約 7 點、日落約 19:40。高山可能下雪，健行前看步道狀態。</p></section>
-      <section class="section prose"><h2>入境與通票</h2>
-        <p>持台灣護照免簽，任 180 天內可停留申根區 90 天。入境時會登錄 EES，採集指紋與臉部影像。</p>
-        <p>ETIAS 旅行許可目前規劃 2027 年第二季啟用，確切日期還沒公布。九月出發很可能需要，七月先到歐盟官網確認，只在官方網站申請。</p>
-        <p>Swiss Travel Pass 沒有 14 天版本，買連續 15 天最剛好，涵蓋第 1 天到第 14 天。上車直接坐，查票時出示 QR code 與護照。</p></section>
-      ${packing.map(([g, list]) => `<section class="section"><h2>${g}</h2><ul class="checks">${list.map((x) => `<li>${box("pack:" + x, `<span class="t">${esc(x)}</span>`)}</li>`).join("")}</ul></section>`).join("")}
-      <section class="section prose"><h2>到當地之後</h2>
-        <p>超市與商店週日多半休息，大車站和機場裡的照常營業。週六傍晚前先補好貨。</p>
-        <p>瑞士用瑞士法郎，刷卡幾乎通行。第 11 天到蒂拉諾才會用到歐元。</p>
-        <p>九月的第三個星期日是聯邦感恩祈禱日，商店休息。</p></section>
-      <section class="section"><h2>緊急電話</h2><div class="sos">
-        ${[["112", "通用求救"], ["144", "救護車"], ["1414", "Rega 山區直升機救援"], ["117", "警察"]].map(([n, t]) => `<a href="tel:${n}"><span class="num">${n}</span>${t}</a>`).join("")}</div></section></div>
-      <section class="section"><h2>資料來源</h2>
-        <details><summary>票價與班次</summary><ul>${sources.map(([n, u]) => `<li><a href="${esc(u)}" target="_blank" rel="noopener">${esc(n)}</a></li>`).join("")}</ul></details>
-        <details><summary>照片作者與授權</summary><ul>${[...places.values()].map((p) => { const c = PHOTOS[p.photo]; return `<li>${esc(p.name)}：<a href="${esc(c.page)}" target="_blank" rel="noopener">${esc(c.by)}</a>，${c.licUrl ? `<a href="${esc(c.licUrl)}" target="_blank" rel="noopener">${esc(c.lic)}</a>` : esc(c.lic)}</li>`; }).join("")}</ul></details></section></div>`;
+    view.innerHTML = `<div class="page"><div class="titlebar"><h1 class="screen-title">${say("準備", "Prepare")}</h1>${langButton("inline")}</div><div class="two">
+      <section class="section"><h2>${say("九月的天氣", "September weather")}</h2><table class="wx"><tbody>${weather.map((w) => `<tr><th scope="row">${w[0]}<br><span class="quiet">${w[2]}</span></th><td class="num">${w[1]}</td></tr>`).join("")}</tbody></table>
+        <p class="quiet" style="margin-top:12px">${say("氣溫為約略範圍。九月中日出約 7 點、日落約 19:40。高山可能下雪，健行前看步道狀態。", "Temperatures are approximate. In mid-September the sun rises around 7:00 and sets around 19:40. It can snow up high, so check trail conditions before you hike.")}</p></section>
+      <section class="section prose"><h2>${say("入境與通票", "Entry and rail pass")}</h2>
+        <p>${say("持台灣護照免簽，任 180 天內可停留申根區 90 天。入境時會登錄 EES，採集指紋與臉部影像。", "Taiwan passport holders can stay in the Schengen Area visa-free for 90 days in any 180. At the border, EES records your fingerprints and a photo of your face.")}</p>
+        <p>${say("ETIAS 旅行許可目前規劃 2027 年第二季啟用，確切日期還沒公布。九月出發很可能需要，七月先到歐盟官網確認，只在官方網站申請。", "The ETIAS travel authorisation is planned for the second quarter of 2027, with no exact date yet. You'll probably need it for September. Check the EU's official site in July, and apply only there.")}</p>
+        <p>${say("Swiss Travel Pass 沒有 14 天版本，買連續 15 天最剛好，涵蓋第 1 天到第 14 天。上車直接坐，查票時出示 QR code 與護照。", "There's no 14-day Swiss Travel Pass, so the 15 consecutive days version fits best and covers day 1 to day 14. Just board, and show your QR code and passport when asked.")}</p></section>
+      ${packing.map(([g, list], gi) => `<section class="section"><h2>${g}</h2><ul class="checks">${list.map((x, xi) => `<li>${box("pack:" + ZH.packing[gi][1][xi], `<span class="t">${esc(x)}</span>`)}</li>`).join("")}</ul></section>`).join("")}
+      <section class="section prose"><h2>${say("到當地之後", "Once you're there")}</h2>
+        <p>${say("超市與商店週日多半休息，大車站和機場裡的照常營業。週六傍晚前先補好貨。", "Most shops and supermarkets close on Sundays, except in big stations and airports. Stock up before Saturday evening.")}</p>
+        <p>${say("瑞士用瑞士法郎，刷卡幾乎通行。第 11 天到蒂拉諾才會用到歐元。", "Switzerland uses Swiss francs, and cards work almost everywhere. You'll only need euros in Tirano on day 11.")}</p>
+        <p>${say("九月的第三個星期日是聯邦感恩祈禱日，商店休息。", "The third Sunday in September is the Federal Day of Thanksgiving, and shops are closed.")}</p></section>
+      <section class="section"><h2>${say("緊急電話", "Emergency numbers")}</h2><div class="sos">
+        ${[["112", say("通用求救", "Any emergency")], ["144", say("救護車", "Ambulance")], ["1414", say("Rega 山區直升機救援", "Rega air rescue")], ["117", say("警察", "Police")]].map(([n, t]) => `<a href="tel:${n}"><span class="num">${n}</span>${t}</a>`).join("")}</div></section></div>
+      <section class="section"><h2>${say("資料來源", "Sources")}</h2>
+        <details><summary>${say("票價與班次", "Prices and timetables")}</summary><ul>${sources.map(([n, u]) => `<li><a href="${esc(u)}" target="_blank" rel="noopener">${esc(n)}</a></li>`).join("")}</ul></details>
+        <details><summary>${say("照片作者與授權", "Photo credits and licences")}</summary><ul>${[...places.values()].map((p) => { const c = PHOTOS[p.photo]; return `<li>${esc(p.name)}${say("：", ": ")}<a href="${esc(c.page)}" target="_blank" rel="noopener">${esc(c.by)}</a>${say("，", ", ")}${c.licUrl ? `<a href="${esc(c.licUrl)}" target="_blank" rel="noopener">${esc(c.lic)}</a>` : esc(c.lic)}</li>`; }).join("")}</ul></details></section></div>`;
   }
 
   /* ---------- 路由 ---------- */
-  const TABS = { home: "總覽", plan: "行程", map: "地圖", book: "訂票", prep: "準備" };
+  const TABS = { home: ["總覽", "Overview"], plan: ["行程", "Plan"], map: ["地圖", "Map"], book: ["訂票", "Bookings"], prep: ["準備", "Prepare"] };
+  const tabName = (k) => say(...TABS[k]);
   const route = () => {
     const [, tab, n] = location.hash.split("/");
     const day = Number(n);
@@ -332,7 +377,8 @@
     if (tab === "map") showMap();
     if (tab === "book") renderBook();
     if (tab === "prep") renderPrep();
-    document.title = tab === "plan" ? `第 ${current} 天 ${days[current - 1].title}｜瑞士 14 天` : tab === "home" ? TRIP.title : `${TABS[tab]}｜瑞士 14 天`;
+    const site = say("｜瑞士 14 天", " | Switzerland 14 days");
+    document.title = tab === "plan" ? `${dayNo(current)} ${days[current - 1].title}${site}` : tab === "home" ? trip.title : `${tabName(tab)}${site}`;
     scrollTo(0, scrolls[key] && tab !== "plan" ? scrolls[key] : 0);
     if (prev) view.focus({ preventScroll: true });
     prev = key;
@@ -347,6 +393,25 @@
   });
   history.scrollRestoration = "manual";
   addEventListener("hashchange", go);
+
+  // 切換語言：停在同一頁、同一個位置
+  document.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-lang]");
+    if (!b) return;
+    const y = scrollY, desk = b.closest(".tabs");
+    useLang(b.dataset.lang);
+    store.set("lang", lang);
+    const url = new URL(location.href);
+    if (url.searchParams.has("lang")) { url.searchParams.delete("lang"); history.replaceState(history.state, "", url); }
+    if (map) { map.remove(); map = layer = null; }
+    prev = null;
+    go();
+    scrollTo(0, y);
+    (desk ? $(".tabs .lang") : [...document.querySelectorAll(".lang")].find((x) => x.offsetParent && !x.closest(".tabs")))?.focus({ preventScroll: true });
+  });
+  // 網址帶 ?lang=en 或 ?lang=zh 可直接指定語言，方便分享
+  const asked = new URLSearchParams(location.search).get("lang");
+  useLang(["en", "zh"].includes(asked) ? asked : store.get("lang", "zh"));
   go();
 
   if ("serviceWorker" in navigator && location.protocol.startsWith("http")) navigator.serviceWorker.register("sw.js").catch(() => {});

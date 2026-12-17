@@ -55,6 +55,17 @@ main { min-height: 100dvh; padding-bottom: calc(var(--tabs-h) + 24px); }
 .section { margin-top: 36px; }
 .section > h2 { font-size: 20px; margin-bottom: 12px; }
 
+/* 語言切換 */
+.lang { flex: none; min-width: 56px; height: 44px; padding: 0 12px; border-radius: 22px; background: #fff; border: 2px solid var(--hill); font-weight: 700; font-size: 15px; text-align: center; }
+.lang:active { transform: scale(.94); }
+.titlebar { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; }
+.summit .titlebar { align-items: flex-start; }
+.planhead, .maphead { display: flex; align-items: center; border-bottom: 1px solid var(--line); background: #fff; }
+.planhead .strip, .maphead .strip { flex: 1; min-width: 0; border-bottom: 0; }
+.planhead .lang, .maphead .lang { margin: 0 12px 0 8px; }
+.tabs .lang-slot { display: none; }
+:lang(en) body, :lang(en) h1 { line-break: auto; }
+
 /* 總覽：海拔剖面 */
 .summit { background: var(--sky); padding-top: env(safe-area-inset-top); }
 .summit-head { padding: 26px 20px 0; }
@@ -67,14 +78,14 @@ main { min-height: 100dvh; padding-bottom: calc(var(--tabs-h) + 24px); }
 .profile .ridge { fill: var(--hill); }
 .profile .face { fill: var(--rock); } .profile .face path { fill: none; stroke: var(--rock); stroke-width: 1.5; stroke-linecap: round; }
 .profile .face .blush { fill: var(--blush); }
-.profile text { transition: opacity .2s; } .profile text.off { opacity: 0; }
+.profile.live text { transition: opacity .2s; } .profile text.off { opacity: 0; }
 .profile .snowcap { fill: #fff; }
 .profile .band { fill: var(--sign); }
 .profile .peak { font: 700 14px var(--num); fill: var(--rock); text-anchor: middle; }
 .profile .day { font: 700 15px var(--num); fill: var(--rock); text-anchor: middle; }
 .profile .day.on { fill: var(--rock); font-weight: 700; }
 .profile:focus-visible { outline-offset: -4px; }
-.scrub { background: var(--hill); padding: 8px 20px 20px; }
+.scrub { position: relative; margin-top: -1px; background: var(--hill); padding: 8px 20px 20px; }
 /* 路標 */
 .signpost { display: block; width: 100%; text-decoration: none; padding-right: 22px; border-radius: 18px; }
 .signpost > span {
@@ -91,7 +102,7 @@ main { min-height: 100dvh; padding-bottom: calc(var(--tabs-h) + 24px); }
 .scrub .signpost:focus-visible { outline-offset: 4px; }
 
 .datebar { display: flex; align-items: center; gap: 10px; padding: 12px 20px; border-bottom: 1px solid var(--line); background: #fff; }
-.datebar label { font-weight: 700; white-space: nowrap; } .datebar .quiet { font-size: 13px; line-height: 1.4; }
+.datebar label { font-weight: 700; white-space: nowrap; } .datebar input { min-width: 0; } .datebar .quiet { font-size: 13px; line-height: 1.4; }
 .datebar input { border: 2px solid var(--line); border-radius: 22px; padding: 8px 10px; background: #fff; min-height: 44px; font-size: 16px; }
 .bases { position: relative; }
 .bases li { display: grid; grid-template-columns: 1fr auto; align-items: baseline; border-top: 1px solid var(--line); }
@@ -219,7 +230,7 @@ dialog { border: 0; padding: 0; color: inherit; background: #fff; }
 .credit { font-size: 12px; color: var(--stone); overflow-wrap: anywhere; }
 
 @media (min-width: 640px) {
-  .daylist ul { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 28px; }
+  .daylist ul { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 28px; }
   .page { padding-inline: 32px; }
   .summit-head, .scrub, .datebar { padding-inline: 32px; }
   .scrub .signpost { max-width: 620px; }
@@ -231,12 +242,13 @@ dialog { border: 0; padding: 0; color: inherit; background: #fff; }
   .tabs { inset: 0 auto 0 0; width: 92px; height: auto; flex-direction: column; justify-content: flex-start; gap: 6px; padding: 24px 0; border: 0; border-right: 1px solid var(--line); background: #fff; }
   .tabs a { flex: 0 0 68px; font-size: 13px; }
   .tabs a:hover { color: var(--rock); }
+  .tabs .lang-slot { display: block; margin: auto auto 0; } .lang.inline, .maphead .lang-slot { display: none; }
   main { margin-left: 92px; padding-bottom: 56px; }
   #mapview { left: 92px; }
   .page { max-width: 1120px; padding-inline: 48px; }
   .summit-head, .scrub, .datebar { padding-inline: 48px; }
   .summit-head { padding-top: 40px; }
-  .home-cols { display: grid; grid-template-columns: 300px 1fr; gap: 64px; }
+  
   .strip { padding-inline: 48px; flex-wrap: wrap; }
   .dayview { display: grid; grid-template-columns: minmax(340px, 42%) 1fr; align-items: start; }
   .dayside { position: sticky; top: 69px; height: calc(100dvh - 69px); overflow-y: auto; background: #fff; border-right: 1px solid var(--line); padding-bottom: 28px; }
@@ -250,5 +262,6 @@ dialog { border: 0; padding: 0; color: inherit; background: #fff; }
   .sheet-body { max-height: 100dvh; } .grab { display: none; }
   @keyframes up { from { transform: translateX(100%); } }
 }
+@media (min-width: 1140px) { .home-cols { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 64px; } }
 @media (prefers-reduced-motion: reduce) { *, ::backdrop { animation: none !important; transition: none !important; scroll-behavior: auto !important; } }
 @media print { .tabs, .planhead, .pager { display: none; } main { margin: 0; } }
