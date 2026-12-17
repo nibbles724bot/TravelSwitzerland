@@ -1,0 +1,345 @@
+(() => {
+  "use strict";
+  const { days, bases, profile, routes, bookings, packing, weather, sources } = TRIP;
+  const $ = (s, r = document) => r.querySelector(s);
+  const view = $("#view"), mapview = $("#mapview"), sheet = $("#sheet");
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+  const calm = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const WEEK = "日一二三四五六";
+
+  /* ---------- 儲存（無痕模式可能無法寫入，忽略即可） ---------- */
+  const store = {
+    get(k, d) { try { return JSON.parse(localStorage.getItem("swiss14:" + k)) ?? d; } catch { return d; } },
+    set(k, v) { try { localStorage.setItem("swiss14:" + k, JSON.stringify(v)); } catch { /* 略 */ } },
+  };
+  const validDate = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s) && !isNaN(new Date(s + "T12:00"));
+  let start = store.get("start", TRIP.defaultStart);
+  if (!validDate(start)) start = TRIP.defaultStart;
+  let checked = new Set(store.get("checked", []));
+  let current = 0; // 使用者選過的天數，0 代表還沒選
+
+  const dateOf = (n) => { const d = new Date(start + "T12:00"); d.setDate(d.getDate() + n - 1); return d; };
+  const md = (n) => { const d = dateOf(n); return `${d.getMonth() + 1}/${d.getDate()}`; };
+  const longDate = (n) => { const d = dateOf(n); return `${d.getMonth() + 1} 月 ${d.getDate()} 日 星期${WEEK[d.getDay()]}`; };
+  const today = () => {
+    const now = new Date(); now.setHours(12, 0, 0, 0);
+    const n = Math.round((now - dateOf(1)) / 864e5) + 1;
+    return n >= 1 && n <= days.length ? n : 0;
+  };
+
+  /* ---------- 圖片 ---------- */
+  const src = (key, w = 500) => {
+    const p = PHOTOS[key];
+    return w < p.w ? p.src.replace("/500px-", `/${w}px-`) : p.src;
+  };
+  const img = (key, cls, w, alt = "", lazy = true) =>
+    `<img class="${cls}" src="${esc(src(key, w))}" alt="${esc(alt)}"${lazy ? ' loading="lazy"' : ""} decoding="async">`;
+
+  const ICON = {
+    train: '<path d="M6 3.500h12v13H6zM6 10.500h12M9 13.500h.01M15 13.500h.01M8 16.500 6 21M16 16.500l2 4.500"/>',
+    boat: '<path d="M3 13h18l-3 6H6zM6 13V8h9l3 5M10 8V4"/>',
+    cable: '<path d="m3 7 18-4M12 5v5M6 10h12v9H6zM12 10v9"/>',
+    bus: '<path d="M4 5h16v12H4zM4 11h16M8 17v3M16 17v3"/>',
+    walk: '<path d="M13 4.500h.01M9 21l3-7-2-3 1-4 3 3 3 1M12 14l3 3v4"/>',
+  };
+  for (const k in ICON) ICON[k] = ICON[k].replace(/\.500/g, ".5");
+  const MODE = { train: "火車", boat: "遊船", cable: "纜車", bus: "公車", walk: "步行" };
+  const PASS = { free: ["free", "通票全含"], cut: ["cut", "通票有折扣"], pay: ["pay", "需另付訂位"] };
+
+  /* ---------- 總覽 ---------- */
+  // 在兩點之間加入固定的起伏，讓稜線像山而不是折線圖；同一份資料每次畫出來都一樣
+  const ridge = (() => {
+    const pts = [...profile, [15, 432]], out = [];
+    const noise = (i) => { const x = Math.sin(i * 127.1 + 11.7) * 43758.5453; return (x - Math.floor(x)) * 2 - 1; };
+    pts.forEach(([d, a], i) => {
+      out.push([d, a]);
+      const next = pts[i + 1];
+      if (!next) return;
+      const rise = Math.abs(next[1] - a), n = rise > 250 ? 7 : 2;
+      for (let k = 1; k < n; k++) out.push([d + (next[0] - d) * (k / n), a + (next[1] - a) * (k / n) + noise(i * 10 + k) * rise * .07]);
+    });
+    return out;
+  })();
+
+  // 以實際像素繪製，文字才不會被拉伸。pad 讓第一天與最後一天也能滑到畫面中央
+  function profileSVG(width, height, step, pad) {
+    const floor = height - 32;
+    const X = (d) => pad + (d - 1) * step, Y = (a) => floor - 26 - ((a - 400) / 3054) * (floor - 84);
+    const line = `M0 ${Y(432)}` + ridge.map(([d, a]) => `L${X(d).toFixed(1)} ${Y(a).toFixed(1)}`).join("") + `L${width} ${Y(432)}L${width} ${height}L0 ${height}Z`;
+    return `<svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" aria-hidden="true">
+      <defs><clipPath id="ridge"><path d="${line}"/></clipPath></defs>
+      <path class="ridge" d="${line}"/>
+      <rect class="snowcap" clip-path="url(#ridge)" width="${width}" height="${Y(2700)}"/>
+      <rect class="band" width="${step}" y="${floor}" height="32"/>
+      ${profile.filter((p) => p[2] && (step > 130 || p[2] !== "上阿爾卑斯山口")).map(([d, a, n]) => `<text class="peak" x="${X(d)}" y="${Y(a) - 24}">${n}<tspan x="${X(d)}" dy="15">${a.toLocaleString()} m</tspan></text>`).join("")}
+      ${days.map((_, i) => `<text class="day" x="${X(i + 1.5)}" y="${height - 11}">${i + 1}</text>`).join("")}
+    </svg>`;
+  }
+
+  const signpost = (n) => {
+    const d = days[n - 1];
+    return `<a class="signpost" href="#/plan/${n}"><span><i class="num" style="font-style:normal">${n}</i>
+      <span><b>${esc(d.title)}</b><small>${longDate(n)}</small></span><i class="num alt" style="font-style:normal">${d.high[0].toLocaleString()} m</i></span></a>`;
+  };
+
+  function renderHome() {
+    let shown = current || today() || 4; // 還沒選過就停在全程最高點
+    view.innerHTML = `
+      <header class="summit">
+        <div class="summit-head"><h1>${TRIP.title}</h1><p>${longDate(1)}到 ${md(14)}，蘇黎世進出</p></div>
+        <div class="profile" role="slider" tabindex="0" aria-label="全程海拔剖面，選擇天數" aria-valuemin="1" aria-valuemax="14"></div>
+        <div class="scrub"></div>
+      </header>
+      <div class="datebar"><label for="start">抵達日</label><input id="start" type="date" value="${start}">
+        <span class="quiet">改日期後，全站日期會一起更新。</span></div>
+      <div class="page home-cols">
+        <section class="section"><h2>住宿五個點，共 13 晚</h2><ul class="bases">
+          ${bases.map((b) => `<li><a href="#/plan/${b.from}"><span><b>${b.name}</b> <span class="quiet">${b.local}</span></span><span class="quiet num">${md(b.from)} 入住</span><span class="num">${b.nights} 晚</span></a></li>`).join("")}
+        </ul><p class="quiet" style="margin-top:14px">格林德瓦和策馬特各留了彈性。哪天放晴，就把高山行程換到那天。</p></section>
+        <section class="section daylist"><h2>每天去哪裡</h2><ul>
+          ${days.map((d, i) => `<li><a href="#/plan/${i + 1}">${img(d.hero, "", 250)}<span><span class="quiet">第 ${i + 1} 天，${md(i + 1)}</span><b>${esc(d.title)}</b></span></a></li>`).join("")}
+        </ul></section>
+      </div>`;
+    const el = $(".profile");
+    let step = 0, scrolling = false;
+    const draw = () => {
+      const w = el.clientWidth;
+      scrolling = w < 1000;
+      step = scrolling ? 96 : w / 14;
+      const pad = scrolling ? (w - step) / 2 : 0;
+      el.innerHTML = profileSVG(step * 14 + pad * 2, Math.min(380, Math.max(240, innerHeight * .38)), step, pad);
+      el._pad = pad;
+      pick(shown);
+      el.scrollLeft = (shown - 1) * step;
+    };
+    const pick = (n) => {
+      const changed = n !== shown || !$(".scrub").innerHTML;
+      if (n !== shown) shown = current = n;
+      $(".band", el).setAttribute("x", el._pad + step * (n - 1));
+      el.querySelectorAll(".day").forEach((x, i) => x.classList.toggle("on", i === n - 1));
+      el.setAttribute("aria-valuenow", n);
+      el.setAttribute("aria-valuetext", `第 ${n} 天，${days[n - 1].title}，最高 ${days[n - 1].high[0]} 公尺`);
+      if (changed) $(".scrub").innerHTML = signpost(n);
+    };
+    const clamp = (n) => Math.min(14, Math.max(1, n));
+    const moveTo = (n) => {
+      if (scrolling) el.scrollTo({ left: (n - 1) * step, behavior: calm() ? "auto" : "smooth" });
+      else pick(n);
+    };
+    draw();
+    el.onscroll = () => { if (scrolling) pick(clamp(Math.round(el.scrollLeft / step) + 1)); };
+    el.onclick = (e) => moveTo(clamp(Math.ceil((e.clientX - el.getBoundingClientRect().left + el.scrollLeft - el._pad) / step)));
+    el.onpointermove = (e) => { if (!scrolling && e.pointerType === "mouse") el.onclick(e); };
+    el.onkeydown = (e) => {
+      const to = { ArrowRight: shown + 1, ArrowUp: shown + 1, ArrowLeft: shown - 1, ArrowDown: shown - 1, Home: 1, End: 14 }[e.key];
+      if (to !== undefined) { e.preventDefault(); moveTo(clamp(to)); }
+      if (e.key === "Enter") location.hash = `#/plan/${shown}`;
+    };
+    redraw = draw;
+    $("#start").onchange = (e) => {
+      if (!validDate(e.target.value)) return;
+      start = e.target.value; store.set("start", start);
+      const y = scrollY; renderHome(); scrollTo(0, y); $("#start").focus({ preventScroll: true });
+    };
+  }
+  let redraw = null, lastW = innerWidth;
+  addEventListener("resize", () => { if (innerWidth !== lastW) { lastW = innerWidth; redraw?.(); map?.invalidateSize(); } });
+
+  /* ---------- 行程 ---------- */
+  const chips = (active, attr) => days.map((_, i) => attr(i + 1, i + 1 === active)).join("");
+  function renderDay(n) {
+    current = n;
+    const d = days[n - 1], t = today();
+    const oldStrip = $(".planhead .strip")?.scrollLeft;
+    const item = (x) => x.type === "place"
+      ? `<li><button class="stop" data-place="${x.id}"><span><span class="num">${x.at}</span><b>${esc(x.name)}</b><span class="quiet">${esc(x.local)}，${esc(x.stay)}</span></span>${img(x.photo, "", 250)}</button></li>`
+      : `<li class="move"><div class="leg"><svg viewBox="0 0 24 24" aria-hidden="true">${ICON[x.mode]}</svg><b>${MODE[x.mode]}，${esc(x.time)}</b> ${x.pass ? `<span class="tag ${PASS[x.pass][0]}">${PASS[x.pass][1]}</span>` : ""}<br>${esc(x.from)}到${esc(x.to)}<br><span class="quiet">${esc(x.note)}</span></div></li>`;
+    view.innerHTML = `
+      <div class="planhead"><nav class="strip" aria-label="選擇天數">
+        ${chips(n, (i, on) => `<a class="chip${i === t ? " today" : ""}" href="#/plan/${i}" aria-label="第 ${i} 天${i === t ? "，今天" : ""}"${on ? ' aria-current="page"' : ""}>${i}<small>${md(i)}</small></a>`)}
+      </nav></div>
+      <article class="dayview fade">
+        <div class="dayside">${img(d.hero, "dayhero", 960, "", false)}
+          <header class="dayintro"><p class="quiet">第 ${n} 天，${longDate(n)}</p><h1>${esc(d.title)}</h1><p>${esc(d.lead)}</p>
+          <p class="plaque"><span>${esc(d.high[1])}</span><span class="num">${d.high[0].toLocaleString()} m</span></p>
+          <p class="quiet" style="margin-top:12px">${d.base ? `今晚住${d.base}` : "今天搭機離開"}</p></header></div>
+        <div><ol class="stops">${d.items.map(item).join("")}</ol>
+          <dl class="notes"><div><dt>今天吃什麼</dt><dd>${esc(d.food)}</dd></div><div><dt>天氣不好的話</dt><dd>${esc(d.rain)}</dd></div></dl>
+          <div class="pager">${n > 1 ? `<a class="btn alt" href="#/plan/${n - 1}">前一天</a>` : ""}${n < 14 ? `<a class="btn" href="#/plan/${n + 1}">後一天</a>` : ""}</div></div>
+      </article>`;
+    const strip = $(".planhead .strip"), on = $("[aria-current]", strip);
+    if (oldStrip != null) strip.scrollLeft = oldStrip;
+    strip.scrollTo({ left: on.offsetLeft - strip.clientWidth / 2 + 24, behavior: oldStrip != null && !calm() ? "smooth" : "auto" });
+  }
+  // 左右滑動換天
+  let sw = null;
+  view.addEventListener("touchstart", (e) => {
+    sw = route().tab === "plan" && e.touches.length === 1 && !e.target.closest(".strip") ? [e.touches[0].clientX, e.touches[0].clientY] : null;
+  }, { passive: true });
+  view.addEventListener("touchend", (e) => {
+    if (!sw) return;
+    const dx = e.changedTouches[0].clientX - sw[0], dy = e.changedTouches[0].clientY - sw[1], x0 = sw[0];
+    sw = null;
+    if (x0 < 24 || x0 > innerWidth - 24 || Math.abs(dx) < 70 || Math.abs(dx) < Math.abs(dy) * 2) return; // 邊緣留給系統返回手勢
+    const n = current + (dx < 0 ? 1 : -1);
+    if (n >= 1 && n <= 14) location.hash = `#/plan/${n}`;
+  }, { passive: true });
+
+  /* ---------- 地點面板 ---------- */
+  const places = new Map(days.flatMap((d, i) => d.items.filter((x) => x.type === "place").map((x) => [x.id, { ...x, day: i + 1 }])));
+  function openSheet(id) {
+    const p = places.get(id), c = PHOTOS[p.photo];
+    if (!p || sheet.open) return;
+    $(".sheet-body").innerHTML = `<div class="grab"></div>
+      <button class="sheet-close" aria-label="關閉"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4 4 12 12M16 4 4 16"/></svg></button>
+      ${img(p.photo, "sheet-photo", 960, p.name, false)}
+      <div class="sheet-text"><h2 id="sheet-title">${esc(p.name)}</h2><span class="quiet">${esc(p.local)}</span>
+        <dl class="facts"><div><dt>海拔</dt><dd class="num">${p.alt.toLocaleString()} m</dd></div><div><dt>停留</dt><dd>${esc(p.stay)}</dd></div><div><dt>安排在</dt><dd>第 ${p.day} 天 ${p.at}</dd></div></dl>
+        <p>${esc(p.text)}</p><p class="tip">${esc(p.tip)}</p>
+        <a class="btn" target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(p.local + ", " + (p.id === "tirano" ? "Italy" : "Switzerland"))}">在 Google 地圖開啟</a>
+        <p class="credit">照片：<a target="_blank" rel="noopener" href="${esc(c.page)}">${esc(c.by)}</a>，${esc(c.lic)}</p></div>`;
+    sheet.style.transform = "";
+    sheet.showModal();
+    $(".sheet-body").scrollTop = 0;
+    history.pushState({ sheet: id }, "");
+  }
+  const closeSheet = () => { if (history.state?.sheet) history.back(); else sheet.close(); };
+  addEventListener("popstate", () => { if (sheet.open && !history.state?.sheet) sheet.close(); });
+  sheet.addEventListener("cancel", (e) => { e.preventDefault(); closeSheet(); });
+  sheet.addEventListener("click", (e) => { if (e.target === sheet || e.target.closest(".sheet-close")) closeSheet(); });
+  // 往下拖曳關閉
+  let drag = null;
+  sheet.addEventListener("touchstart", (e) => { drag = innerWidth < 900 && $(".sheet-body").scrollTop <= 0 ? { y: e.touches[0].clientY, dy: 0 } : null; }, { passive: true });
+  sheet.addEventListener("touchmove", (e) => {
+    if (!drag) return;
+    drag.dy = e.touches[0].clientY - drag.y;
+    if (drag.dy > 0) { e.preventDefault(); sheet.style.transform = `translateY(${drag.dy}px)`; } else if (drag.dy < -6) { sheet.style.transform = ""; drag = null; }
+  }, { passive: false });
+  const endDrag = () => { if (!drag) return; const far = drag.dy > 110; drag = null; if (far) closeSheet(); else sheet.style.transform = ""; };
+  sheet.addEventListener("touchend", endDrag);
+  sheet.addEventListener("touchcancel", endDrag);
+  view.addEventListener("click", (e) => { const b = e.target.closest("[data-place]"); if (b) openSheet(b.dataset.place); });
+
+  /* ---------- 地圖（開啟分頁時才載入 Leaflet） ---------- */
+  let map = null, layer = null, loading = null, mapDay = 0;
+  const CDN = "https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min";
+  const loadLeaflet = () => loading ||= new Promise((ok, no) => {
+    const css = Object.assign(document.createElement("link"), { rel: "stylesheet", href: CDN + ".css", integrity: "sha384-c6Rcwz4e4CITMbu/NBmnNS8yN2sC3cUElMEMfP3vqqKFp7GOYaaBBCqmaWBjmkjb", crossOrigin: "anonymous" });
+    const js = Object.assign(document.createElement("script"), { src: CDN + ".js", integrity: "sha384-NElt3Op+9NBMCYaef5HxeJmU4Xeard/Lku8ek6hoPTvYkQPh3zLIrJP7KiRocsxO", crossOrigin: "anonymous", onload: ok, onerror: () => { loading = null; js.remove(); css.remove(); no(); } });
+    document.head.append(css, js);
+  });
+  async function showMap() {
+    const msg = $("#mapmsg");
+    $("#mapchips").innerHTML = `<button class="chip all" data-day="0">全程</button>` + chips(0, (i) => `<button class="chip" data-day="${i}" aria-label="第 ${i} 天">${i}<small>${md(i)}</small></button>`);
+    try { if (!window.L) { msg.hidden = false; msg.textContent = "地圖載入中"; await loadLeaflet(); } msg.hidden = true; }
+    catch { msg.hidden = false; msg.textContent = "地圖需要網路。連上網路後，再點一次「地圖」。"; return; }
+    if (mapview.hidden) return;
+    if (!map) {
+      map = L.map("map", { zoomControl: false, minZoom: 7, maxZoom: 17 });
+      L.control.zoom({ position: "bottomright", zoomInTitle: "放大", zoomOutTitle: "縮小" }).addTo(map);
+      L.tileLayer("https://wmts.geo.admin.ch/1.0.0/ch.swisstopo.pixelkarte-grau/default/current/3857/{z}/{x}/{y}.jpeg", { maxZoom: 17, opacity: .65, attribution: '底圖 © <a href="https://www.swisstopo.admin.ch/">swisstopo</a>，連線為示意' }).addTo(map);
+      layer = L.featureGroup().addTo(map);
+    }
+    map.invalidateSize();
+    drawMap(mapDay);
+  }
+  function drawMap(n) {
+    mapDay = n;
+    $("#mapchips").querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(+b.dataset.day === n)));
+    const on = $('#mapchips [aria-pressed="true"]'), strip = $("#mapchips");
+    strip.scrollTo({ left: on.offsetLeft - strip.clientWidth / 2 + 24 });
+    layer.clearLayers();
+    const pick = n ? [n] : days.map((_, i) => i + 1);
+    for (const d of pick) {
+      L.polyline(routes[d], { color: "#fff", weight: 7, opacity: .9, interactive: false }).addTo(layer);
+      L.polyline(routes[d], { color: "#c8202f", weight: 3.5, interactive: false }).addTo(layer);
+    }
+    const pin = (html, cls, size) => L.divIcon({ html, className: "pin " + cls, iconSize: size, iconAnchor: [size[0] / 2, size[1] / 2] });
+    if (n) {
+      days[n - 1].items.filter((x) => x.type === "place").forEach((p, i) =>
+        L.marker([p.lat, p.lng], { icon: pin(i + 1, "", [34, 34]), title: p.name, alt: p.name }).on("click", () => openSheet(p.id)).addTo(layer));
+    } else {
+      bases.forEach((b) => L.marker([b.lat, b.lng], { icon: pin(`${b.name} ${b.nights} 晚`, "base", [84, 28]), title: b.name, alt: b.name }).on("click", () => drawMap(b.from)).addTo(layer));
+    }
+    map.fitBounds(layer.getBounds(), { padding: [44, 44], maxZoom: 15, animate: false });
+  }
+  $("#mapchips").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b && map) drawMap(+b.dataset.day); });
+
+  /* ---------- 訂票與準備 ---------- */
+  const box = (id, inner) => `<label class="check"><input type="checkbox" data-check="${esc(id)}"${checked.has(id) ? " checked" : ""}>${inner}</label>`;
+  view.addEventListener("change", (e) => {
+    const id = e.target.dataset.check;
+    if (!id) return;
+    e.target.checked ? checked.add(id) : checked.delete(id);
+    store.set("checked", [...checked]);
+  });
+  function renderBook() {
+    const groups = [...new Set(bookings.map((b) => b.when))];
+    view.innerHTML = `<div class="page"><h1 class="screen-title">訂票</h1><p>依該動手的時間排好，訂完就打勾。</p>
+      <div class="total"><span>每人交通與登山票券</span><span class="num">${TRIP.ticketTotal}</span><span>含 15 天通票，不含機票、住宿、餐食與選配項目。</span></div>
+      <div class="two">${groups.map((g) => `<section class="section"><h2>${g}</h2><ul class="checks">${bookings.filter((b) => b.when === g).map((b) => `<li>
+        ${box("book:" + b.id, `<span class="booking"><b>${esc(b.name)}</b><span class="num">${b.id === "hotel" ? "" : esc(b.price)}</span>${b.id === "hotel" ? `<span class="full">${esc(b.price)}</span>` : ""}<span class="full quiet">${b.kind === "估" ? "估算。" : ""}${esc(b.note)}</span></span>`)}
+        ${b.url || b.day ? `<div class="booklinks">${b.url ? `<a href="${esc(b.url)}" target="_blank" rel="noopener">官方網站</a>` : ""}${b.day ? `<a href="#/plan/${b.day}">看第 ${b.day} 天</a>` : ""}</div>` : ""}</li>`).join("")}</ul></section>`).join("")}</div>
+      <p class="quiet section">票價於 2026 年 12 月查詢，部分為 2026 年價格或估算，付款前以官方網站為準。</p></div>`;
+  }
+  function renderPrep() {
+    view.innerHTML = `<div class="page"><h1 class="screen-title">準備</h1><div class="two">
+      <section class="section"><h2>九月的天氣</h2><table class="wx"><tbody>${weather.map((w) => `<tr><th scope="row">${w[0]}<br><span class="quiet">${w[2]}</span></th><td class="num">${w[1]}</td></tr>`).join("")}</tbody></table>
+        <p class="quiet" style="margin-top:12px">氣溫為約略範圍。九月中日出約 7 點、日落約 19:40。高山可能下雪，健行前看步道狀態。</p></section>
+      <section class="section prose"><h2>入境與通票</h2>
+        <p>持台灣護照免簽，任 180 天內可停留申根區 90 天。入境時會登錄 EES，採集指紋與臉部影像。</p>
+        <p>ETIAS 旅行許可目前規劃 2027 年第二季啟用，確切日期還沒公布。九月出發很可能需要，七月先到歐盟官網確認，只在官方網站申請。</p>
+        <p>Swiss Travel Pass 沒有 14 天版本，買連續 15 天最剛好，涵蓋第 1 天到第 14 天。上車直接坐，查票時出示 QR code 與護照。</p></section>
+      ${packing.map(([g, list]) => `<section class="section"><h2>${g}</h2><ul class="checks">${list.map((x) => `<li>${box("pack:" + x, `<span class="t">${esc(x)}</span>`)}</li>`).join("")}</ul></section>`).join("")}
+      <section class="section prose"><h2>到當地之後</h2>
+        <p>超市與商店週日多半休息，大車站和機場裡的照常營業。週六傍晚前先補好貨。</p>
+        <p>瑞士用瑞士法郎，刷卡幾乎通行。第 11 天到蒂拉諾才會用到歐元。</p>
+        <p>九月的第三個星期日是聯邦感恩祈禱日，商店休息。</p></section>
+      <section class="section"><h2>緊急電話</h2><div class="sos">
+        ${[["112", "通用求救"], ["144", "救護車"], ["1414", "Rega 山區直升機救援"], ["117", "警察"]].map(([n, t]) => `<a href="tel:${n}"><span class="num">${n}</span>${t}</a>`).join("")}</div></section></div>
+      <section class="section"><h2>資料來源</h2>
+        <details><summary>票價與班次</summary><ul>${sources.map(([n, u]) => `<li><a href="${esc(u)}" target="_blank" rel="noopener">${esc(n)}</a></li>`).join("")}</ul></details>
+        <details><summary>照片作者與授權</summary><ul>${[...places.values()].map((p) => { const c = PHOTOS[p.photo]; return `<li>${esc(p.name)}：<a href="${esc(c.page)}" target="_blank" rel="noopener">${esc(c.by)}</a>，${c.licUrl ? `<a href="${esc(c.licUrl)}" target="_blank" rel="noopener">${esc(c.lic)}</a>` : esc(c.lic)}</li>`; }).join("")}</ul></details></section></div>`;
+  }
+
+  /* ---------- 路由 ---------- */
+  const TABS = { home: "總覽", plan: "行程", map: "地圖", book: "訂票", prep: "準備" };
+  const route = () => {
+    const [, tab, n] = location.hash.split("/");
+    const day = Number(n);
+    return { tab: Object.hasOwn(TABS, tab) ? tab : "home", day: Number.isInteger(day) && day >= 1 && day <= 14 ? day : 0 };
+  };
+  const scrolls = {};
+  let prev = null;
+  function go() {
+    const { tab, day: asked } = route(), day = asked || today() || current || 1, key = tab === "plan" ? `plan${day}` : tab;
+    if (key === prev) return;
+    if (sheet.open) sheet.close();
+    redraw = null;
+    document.querySelectorAll(".tabs a").forEach((a) => a.dataset.tab === tab ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));
+    mapview.hidden = tab !== "map";
+    view.hidden = tab === "map";
+    if (tab === "home") renderHome();
+    if (tab === "plan") renderDay(day);
+    if (tab === "map") showMap();
+    if (tab === "book") renderBook();
+    if (tab === "prep") renderPrep();
+    document.title = tab === "plan" ? `第 ${current} 天 ${days[current - 1].title}｜瑞士 14 天` : tab === "home" ? TRIP.title : `${TABS[tab]}｜瑞士 14 天`;
+    scrollTo(0, scrolls[key] && tab !== "plan" ? scrolls[key] : 0);
+    if (prev) view.focus({ preventScroll: true });
+    prev = key;
+  }
+  addEventListener("scroll", () => { if (prev) scrolls[prev] = scrollY; }, { passive: true });
+  // 再點一次目前分頁會回到頂端；地圖載入失敗時則重試
+  $(".tabs").addEventListener("click", (e) => {
+    const a = e.target.closest("a[aria-current]");
+    if (!a) return;
+    e.preventDefault();
+    if (a.dataset.tab === "map") showMap(); else scrollTo({ top: 0, behavior: calm() ? "auto" : "smooth" });
+  });
+  history.scrollRestoration = "manual";
+  addEventListener("hashchange", go);
+  go();
+
+  if ("serviceWorker" in navigator && location.protocol.startsWith("http")) navigator.serviceWorker.register("sw.js").catch(() => {});
+})();
